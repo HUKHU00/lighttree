@@ -1,0 +1,6 @@
+{
+  "name": "Light The World Tree",
+  "description": "Join the world's largest digital Christmas Tree and place your wish, business, star, or legacy forever.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

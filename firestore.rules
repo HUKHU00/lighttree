@@ -1,0 +1,173 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isVerifiedUser() && request.auth.uid == userId;
+    }
+
+    function isAdmin() {
+      return isVerifiedUser() && (
+        request.auth.token.email == 'bhaktapalkalsarpe365@gmail.com' ||
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    function isValidTier(tierId) {
+      return tierId in [
+        'christmas_light',
+        'golden_star',
+        'top_star',
+        'business_light',
+        'corporate_sponsor',
+        'founders_circle',
+        'legacy_elite'
+      ];
+    }
+
+    function isValidUrlOrEmpty(val) {
+      return val is string && val.size() <= 200 && (val.size() == 0 || val.matches('^https?://.+'));
+    }
+
+    function isValidUserPublicProfile(data, userId) {
+      return data.keys().hasAll([
+        'uid', 'displayName', 'country', 'bio', 'totalLights', 'totalContributedUsd', 'createdAt', 'updatedAt'
+      ]) &&
+      data.keys().hasOnly([
+        'uid', 'displayName', 'country', 'bio', 'totalLights', 'totalContributedUsd', 'createdAt', 'updatedAt'
+      ]) &&
+      isValidId(data.uid) &&
+      data.uid == userId &&
+      data.displayName is string && data.displayName.size() >= 2 && data.displayName.size() <= 60 &&
+      data.country is string && data.country.size() >= 2 && data.country.size() <= 60 &&
+      data.bio is string && data.bio.size() <= 200 &&
+      data.totalLights is number && data.totalLights >= 0 && data.totalLights <= 100000 &&
+      data.totalContributedUsd is number && data.totalContributedUsd >= 0 && data.totalContributedUsd <= 10000000 &&
+      data.createdAt is timestamp &&
+      data.updatedAt is timestamp;
+    }
+
+    function isValidUserPrivateInfo(data, userId) {
+      return data.keys().hasAll(['uid', 'email', 'updatedAt']) &&
+      data.keys().hasOnly(['uid', 'email', 'updatedAt']) &&
+      isValidId(data.uid) &&
+      data.uid == userId &&
+      data.email is string && data.email.size() >= 3 && data.email.size() <= 120 &&
+      data.updatedAt is timestamp;
+    }
+
+    function isValidTreeWish(data) {
+      return data.keys().hasAll([
+        'authorUid', 'authorName', 'country', 'countryCode', 'tierId', 'wishMessage', 'paymentStatus', 'x', 'y', 'createdAt'
+      ]) &&
+      data.keys().hasOnly([
+        'authorUid', 'authorName', 'country', 'countryCode', 'tierId', 'wishMessage', 'businessName', 'websiteUrl', 'paymentStatus', 'stripeSessionId', 'wiseReference', 'x', 'y', 'createdAt'
+      ]) &&
+      isValidId(data.authorUid) &&
+      data.authorName is string && data.authorName.size() >= 2 && data.authorName.size() <= 60 &&
+      data.country is string && data.country.size() >= 2 && data.country.size() <= 60 &&
+      data.countryCode is string && data.countryCode.size() >= 2 && data.countryCode.size() <= 4 && data.countryCode.matches('^[A-Z]{2,4}$') &&
+      isValidTier(data.tierId) &&
+      data.wishMessage is string && data.wishMessage.size() >= 4 && data.wishMessage.size() <= 240 &&
+      (!('businessName' in data) || (data.businessName is string && data.businessName.size() <= 80)) &&
+      (!('websiteUrl' in data) || isValidUrlOrEmpty(data.websiteUrl)) &&
+      data.paymentStatus in ['paid', 'test_mode', 'pending_verification'] &&
+      (!('stripeSessionId' in data) || (data.stripeSessionId is string && data.stripeSessionId.size() <= 140)) &&
+      (!('wiseReference' in data) || (data.wiseReference is string && data.wiseReference.size() <= 140)) &&
+      data.x is number && data.x >= 0 && data.x <= 560 &&
+      data.y is number && data.y >= 0 && data.y <= 660 &&
+      data.createdAt is timestamp;
+    }
+
+    // Connection test document for startup connectivity verification
+    match /test/connection {
+      allow get: if true;
+    }
+
+    // Public profiles (no PII)
+    match /users/{userId} {
+      allow get: if isValidId(userId);
+      allow list: if true;
+      allow create: if isValidId(userId) &&
+        isOwner(userId) &&
+        isValidUserPublicProfile(incoming(), userId) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isValidId(userId) &&
+        (isOwner(userId) || isAdmin()) &&
+        isValidUserPublicProfile(incoming(), userId) &&
+        incoming().uid == existing().uid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'country', 'bio', 'totalLights', 'totalContributedUsd', 'updatedAt']);
+      allow delete: if isValidId(userId) && (isOwner(userId) || isAdmin());
+
+      // Strictly isolated PII sub-document
+      match /private/info {
+        allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
+        allow list: if false;
+        allow create: if isValidId(userId) &&
+          isOwner(userId) &&
+          isValidUserPrivateInfo(incoming(), userId) &&
+          incoming().updatedAt == request.time;
+        allow update: if isValidId(userId) &&
+          (isOwner(userId) || isAdmin()) &&
+          isValidUserPrivateInfo(incoming(), userId) &&
+          incoming().uid == existing().uid &&
+          incoming().updatedAt == request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['email', 'updatedAt']);
+        allow delete: if isValidId(userId) && (isOwner(userId) || isAdmin());
+      }
+    }
+
+    // Public World Tree wishes, stars, sponsors, and Sky Zone plaques
+    match /wishes/{wishId} {
+      allow get: if isValidId(wishId);
+      allow list: if true;
+      allow create: if isValidId(wishId) &&
+        isVerifiedUser() &&
+        isValidTreeWish(incoming()) &&
+        incoming().authorUid == request.auth.uid &&
+        incoming().createdAt == request.time;
+      allow update: if isValidId(wishId) &&
+        isVerifiedUser() &&
+        isValidTreeWish(incoming()) &&
+        (existing().authorUid == request.auth.uid || isAdmin()) &&
+        incoming().authorUid == existing().authorUid &&
+        incoming().tierId == existing().tierId &&
+        incoming().paymentStatus == existing().paymentStatus &&
+        incoming().x == existing().x &&
+        incoming().y == existing().y &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['authorName', 'wishMessage', 'businessName', 'websiteUrl']);
+      allow delete: if isValidId(wishId) &&
+        isVerifiedUser() &&
+        (existing().authorUid == request.auth.uid || isAdmin());
+    }
+  }
+}
